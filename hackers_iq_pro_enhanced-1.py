@@ -229,20 +229,20 @@ HTML_PAGE = r"""<!doctype html>
       --bg: #050507;
       --surface: #0e0e14;
       --card: #14141d;
-      --border: #2a1419;
-      --red: #e50914;
-      --red-glow: #ff1e2d;
+      --border: #292929;
+      --red: #c6a45a;
+      --red-glow: #e3c77e;
       --text: #f8fafc;
       --muted: #94a3b8;
       --green: #10b981;
       --blue: #2563eb;
-      --plyr-color-main: #e50914;
+      --plyr-color-main: #c6a45a;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { overflow-anchor: none; }
     body {
       font-family: "Segoe UI", Tahoma, Arial, sans-serif;
-      background: radial-gradient(circle at top right, #23060b 0%, var(--bg) 42%);
+      background: radial-gradient(circle at top right, #191714 0%, #070707 46%);
       color: var(--text);
       min-height: 100vh;
     }
@@ -250,34 +250,34 @@ HTML_PAGE = r"""<!doctype html>
       position: sticky; top: 0; z-index: 40;
       background: rgba(5, 5, 7, 0.96);
       backdrop-filter: blur(12px);
-      border-bottom: 2px solid var(--red);
+      border-bottom: 1px solid #8e7540;
       padding: 11px 18px;
       display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-      box-shadow: 0 6px 26px rgba(229, 9, 20, 0.22);
+      box-shadow: 0 5px 22px rgba(198, 164, 90, 0.08);
     }
     .brand {
       display: flex; align-items: center; gap: 8px;
       font-weight: 900; font-size: 19px; color: #fff;
-      text-shadow: 0 0 14px rgba(229, 9, 20, 0.7);
+      text-shadow: none;
     }
     .brand-tag {
-      background: var(--red); color: #fff; font-size: 10px;
+      background: #c6a45a; color: #111; font-size: 10px;
       padding: 2px 8px; border-radius: 5px; font-weight: 800;
     }
     .type-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
     .btn {
       background: var(--card); color: var(--text);
-      border: 1px solid #351a1f; padding: 8px 13px; border-radius: 8px;
+      border: 1px solid #34312b; padding: 8px 13px; border-radius: 8px;
       cursor: pointer; font-size: 13px; font-weight: 700; transition: 0.15s;
       display: inline-flex; align-items: center; gap: 6px;
     }
-    .btn:hover { border-color: var(--red); background: #1f0a0e; }
-    .btn.primary, .btn.active { background: var(--red); border-color: var(--red); color: #fff; }
+    .btn:hover { border-color: var(--red); background: #211e17; }
+    .btn.primary, .btn.active { background: #c6a45a; border-color: #c6a45a; color: #111; }
     .btn.green { background: #059669; border-color: #059669; color: #fff; }
     .btn.green:hover { background: var(--green); }
     select, input {
       background: var(--surface); color: var(--text);
-      border: 1px solid #351a1f; padding: 8px 12px; border-radius: 8px;
+      border: 1px solid #34312b; padding: 8px 12px; border-radius: 8px;
       font-size: 13px; outline: none;
     }
     select:focus, input:focus { border-color: var(--red); }
@@ -483,6 +483,23 @@ HTML_PAGE = r"""<!doctype html>
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
     }
+  
+    /* Drama AlAmiri: restrained black, white and gold theme */
+    .quality-control {
+      display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+      padding:5px 9px; border:1px solid #51452d; border-radius:9px;
+      background:#111; color:#f5f5f5; font-size:12px;
+    }
+    .quality-control label { color:#d7bd7b; font-weight:700; }
+    .quality-control select {
+      background:#1b1b1b; color:#fff; border:1px solid #76613a;
+      border-radius:7px; padding:6px 9px; max-width:110px;
+    }
+    #actualQuality { color:#d7bd7b; font-size:11px; }
+    .brand-tag { background:#c6a45a !important; color:#111 !important; }
+    .card, .theater, .modal, .season-card { border-color:#302c24 !important; }
+    .theater-topbar { border-bottom-color:#302c24 !important; }
+
   </style>
 </head>
 <body>
@@ -516,7 +533,7 @@ HTML_PAGE = r"""<!doctype html>
         <span id="streamInfo" style="font-size:12px;color:#fca5a5;margin-right:10px;"></span>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
-        <div id="qualities" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+        <div class="quality-control"><label for="qualitySelect">الجودة</label><select id="qualitySelect"><option value="-1">تلقائي</option></select><span id="actualQuality">يتم تحديد الجودة...</span></div>
         <button type="button" class="btn" onclick="closeTheater()">✕ إغلاق</button>
       </div>
     </div>
@@ -996,57 +1013,63 @@ function renderLinksBox(links, titleNow) {
 function startVideo(src) {
   document.getElementById('streamInfo').textContent = `▶ يعمل الآن: ${src.label}`;
   const video = document.getElementById('video');
-  const qDiv = document.getElementById('qualities');
+  const select = document.getElementById('qualitySelect');
+  const actual = document.getElementById('actualQuality');
   if (hls) { hls.destroy(); hls = null; }
   if (!plyr) { plyr = new Plyr(video); }
 
-  // For adaptive HLS streams, expose only the quality levels actually
-  // advertised by the stream manifest. Never invent unavailable qualities.
+  select.innerHTML = '<option value="-1">تلقائي</option>';
+  select.disabled = true;
+  actual.textContent = 'جارٍ قراءة الجودة الفعلية…';
+
+  // Native metadata reports the decoded video's real dimensions (including MP4).
+  video.onloadedmetadata = () => {
+    if (video.videoHeight > 0) {
+      actual.textContent = `الدقة الفعلية: ${video.videoHeight}p`;
+    }
+  };
+
   if (src.type === 'hls' && Hls.isSupported()) {
     hls = new Hls();
     const activeHls = hls;
     activeHls.loadSource(src.proxied);
     activeHls.attachMedia(video);
+
     activeHls.on(Hls.Events.MANIFEST_PARSED, () => {
       const levels = activeHls.levels || [];
-      qDiv.innerHTML = '';
-      if (levels.length > 1) {
-        const autoBtn = document.createElement('button');
-        autoBtn.type = 'button';
-        autoBtn.className = 'btn primary';
-        autoBtn.textContent = 'تلقائي';
-        autoBtn.onclick = () => {
-          activeHls.currentLevel = -1;
-          qDiv.querySelectorAll('button').forEach(x => x.classList.remove('primary'));
-          autoBtn.classList.add('primary');
-        };
-        qDiv.appendChild(autoBtn);
-
-        const seen = new Set();
-        levels.map((level, index) => ({height: level.height || 0, index}))
-          .sort((a, b) => a.height - b.height)
-          .forEach(item => {
-            const label = item.height ? `${item.height}p` : `جودة ${item.index + 1}`;
-            if (seen.has(label)) return;
-            seen.add(label);
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'btn';
-            btn.textContent = label;
-            btn.onclick = () => {
-              activeHls.currentLevel = item.index;
-              qDiv.querySelectorAll('button').forEach(x => x.classList.remove('primary'));
-              btn.classList.add('primary');
-            };
-            qDiv.appendChild(btn);
-          });
+      select.innerHTML = '<option value="-1">تلقائي</option>';
+      const unique = new Set();
+      levels.forEach((level, index) => {
+        const height = Number(level.height || 0);
+        if (!height || unique.has(height)) return;
+        unique.add(height);
+        const option = document.createElement('option');
+        option.value = String(index);
+        option.textContent = `${height}p`;
+        select.appendChild(option);
+      });
+      select.disabled = unique.size === 0;
+      if (unique.size === 0) {
+        actual.textContent = 'المصدر لا يعلن دقات متعددة';
       } else {
-        qDiv.innerHTML = '<span style="font-size:12px;color:#fca5a5">مصدر بجودة واحدة</span>';
+        actual.textContent = 'اختر جودة؛ ستظهر الدقة المستخدمة فعلياً هنا';
       }
       video.play().catch(() => {});
     });
+
+    select.onchange = () => {
+      activeHls.currentLevel = Number(select.value);
+    };
+
+    activeHls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+      const level = activeHls.levels[data.level];
+      if (level && level.height) {
+        actual.textContent = `الجودة الفعلية: ${level.height}p`;
+      }
+    });
   } else {
-    qDiv.innerHTML = '<span style="font-size:12px;color:#fca5a5">لا توجد جودات متعددة معلنة لهذا الرابط</span>';
+    select.onchange = null;
+    actual.textContent = 'يتم قراءة دقة الفيديو من بيانات التشغيل';
     video.src = src.proxied;
     video.play().catch(() => {});
   }
