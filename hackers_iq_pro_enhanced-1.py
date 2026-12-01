@@ -47,7 +47,7 @@ SSL_CTX = ssl.create_default_context()
 # ---------------------------------------------------------------------------
 _CACHE: OrderedDict[str, tuple[object, float]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
-CACHE_TTL = 900
+CACHE_TTL = 604800
 
 
 def cache_get(key: str):
@@ -191,6 +191,32 @@ def is_series_category(cat_name: str) -> bool:
     return any(k in c for k in ("مسلسلات", "رمضان", "برامج", "عروض"))
 
 
+
+SEARCH_TITLE_ALIASES = {
+    "الاصدقاء": ["Friends", "فريندز"],
+    "الأصدقاء": ["Friends", "فريندز"],
+    "friends": ["الأصدقاء", "الاصدقاء", "فريندز"],
+    "فريندز": ["Friends", "الأصدقاء", "الاصدقاء"],
+    "فريندس": ["Friends", "الأصدقاء", "الاصدقاء"],
+}
+def search_variants(term: str) -> list[str]:
+    value = (term or "").strip()
+    if not value:
+        return []
+    variants = [value]
+    normalized = value.lower().replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    for key, aliases in SEARCH_TITLE_ALIASES.items():
+        if normalized == key.lower().replace("أ", "ا").replace("إ", "ا").replace("آ", "ا"):
+            variants.extend(aliases)
+    # Preserve partial-name searches and remove duplicate spellings.
+    result, seen = [], set()
+    for item in variants:
+        key = item.casefold()
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result[:4]
+
 def fetch_bulk_posts(media_type: str, category: str, search: str, ui_page: int) -> dict:
     """Fetch 3 pages in parallel per UI page for instant, full, non-duplicate results."""
     pages_per_ui = 3
@@ -198,15 +224,23 @@ def fetch_bulk_posts(media_type: str, category: str, search: str, ui_page: int) 
     clean_cat = urllib.parse.unquote_plus(category or "")
 
     if search:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_ser = pool.submit(api_get, {"action": "posts", "search": search, "type": "series", "page": str(ui_page), "per_page": "50"})
-            f_all = pool.submit(api_get, {"action": "posts", "search": search, "page": str(ui_page), "per_page": "50"})
-            res_ser, res_all = f_ser.result(), f_all.result()
-        raw = [normalize_post(p) for p in (res_ser.get("posts") or []) + (res_all.get("posts") or [])]
+        variants = search_variants(search)
+        requests = []
+        with ThreadPoolExecutor(max_workers=min(6, max(2, len(variants) * 2))) as pool:
+            for term in variants:
+                requests.append(pool.submit(api_get, {"action": "posts", "search": term, "type": "series", "page": str(ui_page), "per_page": "50"}))
+                requests.append(pool.submit(api_get, {"action": "posts", "search": term, "page": str(ui_page), "per_page": "50"}))
+            results = [future.result() for future in requests]
+        raw = []
+        totals, pages = [], []
+        for result in results:
+            raw.extend(normalize_post(p) for p in (result.get("posts") or []))
+            totals.append(int(result.get("total") or 0))
+            pages.append(int(result.get("total_pages") or 1))
         return {
             "posts": deduplicate_posts(raw),
-            "total": max(int(res_ser.get("total") or 0), int(res_all.get("total") or 0)),
-            "total_pages": max(int(res_ser.get("total_pages") or 1), int(res_all.get("total_pages") or 1)),
+            "total": max(totals or [0]),
+            "total_pages": max(pages or [1]),
             "page": ui_page,
         }
 
@@ -279,7 +313,7 @@ HTML_PAGE = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>دراما الاميري | أفلام ومسلسلات</title>
+  <title>AlameeereDrama | أفلام ومسلسلات</title>
   <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
   <style>
     :root {
@@ -402,30 +436,42 @@ HTML_PAGE = r"""<!doctype html>
     .season-tab.active, .season-tab:hover { background: var(--red); border-color: var(--red); color: #fff; }
     .eps-cards {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-      gap: 10px;
-      max-height: 360px;
+      grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+      gap: 8px;
+      max-height: 300px;
       overflow-y: auto;
-      padding-left: 4px;
+      padding: 4px;
     }
     .ep-card {
-      background: var(--card); border: 1px solid #2e1920; border-radius: 9px;
-      padding: 10px; display: flex; flex-direction: column; gap: 8px;
-      cursor: pointer; transition: 0.15s;
+      min-height: 54px;
+      aspect-ratio: 1 / 1;
+      background: #17181d;
+      border: 1px solid #38332a;
+      border-radius: 10px;
+      padding: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: border-color .15s, background .15s, transform .15s;
+      color: #f5f5f2;
+      font-size: 17px;
+      font-weight: 800;
+      direction: rtl;
+      user-select: none;
     }
-    .ep-card:hover { border-color: var(--red); }
-    .ep-card.active { border-color: var(--red); background: #220b10; box-shadow: 0 0 0 1px var(--red); }
-    .ep-name { font-size: 13px; font-weight: 700; color: #fff; line-height: 1.35; }
-    .ep-sub { font-size: 11px; color: #fca5a5; }
-    .ep-btns { display: flex; gap: 6px; }
-    .ep-btns button {
-      flex: 1; padding: 6px 8px; border-radius: 6px; border: none;
-      font-size: 11px; font-weight: 700; cursor: pointer;
+    .ep-card::before { content: "▶"; font-size: 9px; margin-left: 4px; color: #c6a45a; }
+    .ep-card:hover { border-color: #c6a45a; }
+    .ep-card.active {
+      border-color: #c6a45a;
+      background: #3a2d17;
+      box-shadow: 0 0 0 1px #c6a45a;
+      color: #fff;
     }
-    .ep-play-btn { background: var(--red); color: #fff; }
-    .ep-copy-btn { background: #1e293b; color: #f1f5f9; }
-    .ep-copy-btn.copied { background: var(--green) !important; color: #fff !important; }
-    .ep-dl-btn { background: var(--blue); color: #fff; }
+    @media (max-width: 420px) {
+      .eps-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; }
+      .ep-card { min-height: 49px; font-size: 16px; }
+    }
 
     /* Extracted Links Box */
     .links-box {
@@ -487,9 +533,15 @@ HTML_PAGE = r"""<!doctype html>
     }
     .library-tools { display:flex; gap:8px; flex-wrap:wrap; margin: 0 0 14px; }
     .library-tools .btn.active { background:var(--red); border-color:var(--red); color:#fff; }
-    .card-actions { display:flex; justify-content:flex-end; padding:0 9px 9px; }
-    .fav-btn { border:1px solid #49303a; background:#21131a; color:#fda4af; border-radius:7px; padding:5px 9px; cursor:pointer; font-size:12px; }
-    .fav-btn.saved { background:#4a111b; color:#fff; border-color:var(--red); }
+    .card-actions { display:none; }
+    .fav-btn {
+      position:absolute; z-index:4; top:8px; left:8px;
+      width:36px; height:36px; display:grid; place-items:center;
+      border:1px solid rgba(255,255,255,.35); border-radius:50%;
+      background:rgba(0,0,0,.68); color:#fff; cursor:pointer;
+      font-size:23px; line-height:1; padding:0;
+    }
+    .fav-btn.saved { background:rgba(0,0,0,.72); color:#ff334f; border-color:#ff334f; }
     .pager { display: flex; justify-content: center; gap: 10px; margin: 24px 0; align-items: center; flex-wrap: wrap; }
     .toast {
       position: fixed; bottom: 22px; left: 22px; background: var(--green);
@@ -598,13 +650,69 @@ HTML_PAGE = r"""<!doctype html>
       .quality-control { margin-left:auto; }
       .brand-tag { display:none; }
     }
+  
+    /* AlameeereDrama requested layout */
+    header { position:relative; top:auto; }
+    .brand-name { display:flex; gap:0; direction:ltr; font-size:20px; font-weight:900; letter-spacing:.1px; }
+    .brand-name span { color:#fff; }
+    .brand-name b { color:#e50914; }
+    .brand-tag { display:none !important; }
+    .theater { scroll-margin-top:0; }
+    .player-dock {
+      position:sticky; top:0; z-index:80;
+      background:#000; border-bottom:1px solid #332a1b;
+      box-shadow:0 8px 24px rgba(0,0,0,.55);
+    }
+    .player-dock .theater-topbar { background:#000 !important; }
+    .player-stage { background:#000 !important; }
+    .player-icon-controls {
+      position:absolute; z-index:8; top:9px; right:9px;
+      display:flex; align-items:center; gap:5px;
+      padding:4px; border-radius:22px;
+      background:rgba(0,0,0,.72); border:1px solid rgba(198,164,90,.45);
+      backdrop-filter:blur(5px);
+    }
+    .player-icon-btn {
+      width:34px; height:34px; display:grid; place-items:center;
+      border:0; border-radius:50%; color:#fff;
+      background:rgba(35,35,35,.9); font-size:18px; cursor:pointer;
+    }
+    .player-icon-btn:active { background:#6e5427; }
+    .actual-quality { min-width:35px; color:#e5c477; font-size:12px; text-align:center; }
+    .quality-select-icon {
+      width:26px; height:30px; padding:0; border:0; border-radius:50%;
+      color:transparent; background:transparent; font-size:0; cursor:pointer;
+      appearance:none; -webkit-appearance:none;
+    }
+    .quality-select-icon option { color:#fff; background:#111; font-size:13px; }
+    .quality-select-icon:focus { width:90px; color:#fff; font-size:11px; border:1px solid #92743c; border-radius:8px; }
+    .video-fit-btn { position:static !important; width:34px; height:34px; padding:0 !important; border:0 !important; border-radius:50% !important; font-size:18px !important; }
+    .resume-modal {
+      position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center;
+      padding:20px; background:rgba(0,0,0,.78); backdrop-filter:blur(4px);
+    }
+    .resume-card {
+      width:min(100%,360px); padding:22px; border-radius:15px;
+      background:#151515; border:1px solid #9b7b3e; color:#fff; text-align:center;
+      box-shadow:0 18px 55px rgba(0,0,0,.65);
+    }
+    .resume-card p { margin:12px 0 18px; color:#c9c9c9; font-size:14px; }
+    .resume-actions { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+    .resume-actions .btn { justify-content:center; min-height:44px; }
+    @media(max-width:600px) {
+      .player-dock .theater-topbar { padding:7px 9px; }
+      .player-dock .theater-topbar > div:first-child { width:auto; flex:1; }
+      .player-dock .theater-topbar > div:last-child { width:auto; }
+      .player-icon-controls { top:7px; right:7px; }
+      .resume-actions { grid-template-columns:1fr; }
+    }
+
   </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <span>🎬 دراما الاميري</span>
-    <span class="brand-tag">ULTIMATE</span>
+    <span class="brand-name"><span>Alameeere</span><b>Drama</b></span>
   </div>
   <div class="type-tabs">
     <button class="btn active" id="tab-all" onclick="setType('all')">الكل</button>
@@ -615,7 +723,7 @@ HTML_PAGE = r"""<!doctype html>
     <option value="">كل الأقسام</option>
   </select>
   <div class="search-box">
-    <input id="searchInput" placeholder="ابحث عن فيلم، مسلسل، أنمي..." onkeydown="if(event.key==='Enter') doSearch()" />
+    <input id="searchInput" placeholder="ابحث بالعربية أو English عن الاسم أو جزء منه..." onkeydown="if(event.key==='Enter') doSearch()" />
     <button class="btn primary" onclick="doSearch()">🔍 بحث</button>
   </div>
 </header>
@@ -625,20 +733,26 @@ HTML_PAGE = r"""<!doctype html>
 
   <!-- Stable Theater Workspace -->
   <section id="theater" class="theater">
+    <div class="player-dock">
     <div class="theater-topbar">
       <div>
         <strong id="nowPlaying" style="font-size:16px;color:#fff;">-</strong>
         <span id="streamInfo" style="font-size:12px;color:#c6a45a;margin-right:10px;"></span>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
-        <div class="quality-control"><label for="qualitySelect">الجودة</label><select id="qualitySelect"><option value="auto">تلقائي</option></select><strong id="actualQuality">—p</strong></div>
-        <button type="button" class="btn" onclick="closeTheater()">✕ إغلاق</button>
+        <button type="button" class="btn" onclick="closeTheater()" aria-label="إغلاق المشغل">✕</button>
       </div>
     </div>
 
     <div class="player-stage">
-      <button type="button" class="video-fit-btn" id="videoFitBtn" onclick="toggleVideoFit()">▣ قياس: احتواء</button>
+      <div class="player-icon-controls">
+        <button type="button" class="player-icon-btn" id="qualityIconBtn" title="اختيار الجودة" aria-label="اختيار الجودة" onclick="toggleQualityMenu()">⚙</button>
+        <strong id="actualQuality" class="actual-quality">—p</strong>
+        <select id="qualitySelect" class="quality-select-icon" aria-label="الجودة"><option value="auto">تلقائي</option></select>
+        <button type="button" class="player-icon-btn" id="videoFitBtn" title="قياس الفيديو" aria-label="تغيير قياس الفيديو" onclick="toggleVideoFit()">▣</button>
+      </div>
       <video id="video" playsinline controls></video>
+    </div>
     </div>
 
     <div class="theater-body">
@@ -678,6 +792,16 @@ HTML_PAGE = r"""<!doctype html>
   </div>
 </main>
 
+<div id="resumeModal" class="resume-modal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="resumeTitle">
+  <div class="resume-card">
+    <strong id="resumeTitle">متابعة المشاهدة</strong>
+    <p id="resumeMessage">لديك مشاهدة سابقة لهذا العنوان.</p>
+    <div class="resume-actions">
+      <button type="button" class="btn primary" id="resumeContinue">▶ متابعة</button>
+      <button type="button" class="btn" id="resumeRestart">↺ البدء من جديد</button>
+    </div>
+  </div>
+</div>
 <div id="toast" class="toast"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
@@ -691,11 +815,53 @@ function writeStore(key, value) { try { localStorage.setItem(key, JSON.stringify
 function itemKey(p) { return String(p.realid || p.id || p.series_slug || p.title || ''); }
 function updateLibraryCounts() { document.getElementById('favCount').textContent = readStore(FAVORITES_KEY).length; }
 function rememberHistory(p) { if (!p) return; const item = { id:p.id, realid:p.realid || p.id, title:p.title || 'بدون عنوان', thumbnail:p.thumbnail || '', year:p.year || '', is_series:!!p.is_series, series_slug:p.series_slug || '', season_slug:p.season_slug || '', watchedAt:Date.now() }; const key=itemKey(item); const list=readStore(HISTORY_KEY).filter(x=>itemKey(x)!==key); list.unshift(item); writeStore(HISTORY_KEY, list.slice(0,100)); }
-function toggleFavorite(p, btn) { const list=readStore(FAVORITES_KEY), key=itemKey(p), exists=list.some(x=>itemKey(x)===key); const clean={id:p.id,realid:p.realid||p.id,title:p.title||'بدون عنوان',thumbnail:p.thumbnail||'',year:p.year||'',is_series:!!p.is_series,series_slug:p.series_slug||'',season_slug:p.season_slug||''}; const next=exists?list.filter(x=>itemKey(x)!==key):[clean,...list]; writeStore(FAVORITES_KEY,next); updateLibraryCounts(); if(btn){btn.classList.toggle('saved',!exists);btn.textContent=!exists?'❤️ محفوظ':'♡ أضف للمفضلة';} if(state.libraryView==='favorites' && exists) renderLibraryView(); toast(exists?'تمت الإزالة من المفضلة':'أضيف إلى المفضلة ❤️'); }
+function toggleFavorite(p, btn) { const list=readStore(FAVORITES_KEY), key=itemKey(p), exists=list.some(x=>itemKey(x)===key); const clean={id:p.id,realid:p.realid||p.id,title:p.title||'بدون عنوان',thumbnail:p.thumbnail||'',year:p.year||'',is_series:!!p.is_series,series_slug:p.series_slug||'',season_slug:p.season_slug||''}; const next=exists?list.filter(x=>itemKey(x)!==key):[clean,...list]; writeStore(FAVORITES_KEY,next); updateLibraryCounts(); if(btn){btn.classList.toggle('saved',!exists);btn.textContent=!exists?'♥':'♡';btn.setAttribute('aria-label',!exists?'إزالة من المفضلة':'إضافة للمفضلة');btn.title=!exists?'إزالة من المفضلة':'إضافة للمفضلة';} if(state.libraryView==='favorites' && exists) renderLibraryView(); toast(exists?'تمت الإزالة من المفضلة':'أضيف إلى المفضلة ❤️'); }
 function renderLibraryView() { const items=state.libraryView==='favorites'?readStore(FAVORITES_KEY):readStore(HISTORY_KEY); renderPostCards(items,false); document.getElementById('status').textContent=state.libraryView==='favorites'?`❤️ ${items.length} عنصر في المفضلة`:`🕘 ${items.length} عنصر في سجل المشاهدة`; document.getElementById('pageInfo').textContent='مكتبتي'; document.getElementById('clear-history').style.display=state.libraryView==='history'?'inline-flex':'none'; }
 function switchLibraryView(view) { state.libraryView=view; document.querySelectorAll('.library-tools .btn').forEach(b=>b.classList.remove('active')); const active=document.getElementById('view-'+view); if(active)active.classList.add('active'); document.querySelector('.pager').style.display=view==='all'?'flex':'none'; if(view==='all'){document.getElementById('clear-history').style.display='none';state.page=1;loadList();}else renderLibraryView(); }
 function clearWatchHistory() { if(!confirm('هل تريد مسح سجل المشاهدة بالكامل؟'))return; writeStore(HISTORY_KEY,[]); renderLibraryView(); toast('تم مسح سجل المشاهدة'); }
 let plyr = null, hls = null;
+
+const RESUME_KEY = 'alameeere_drama_resume_v1';
+let pendingResumeResolve = null;
+function readResume(realid) {
+  try { return Number(JSON.parse(localStorage.getItem(RESUME_KEY) || '{}')[String(realid)] || 0); }
+  catch { return 0; }
+}
+function saveResume(realid, seconds) {
+  if (!realid || !Number.isFinite(seconds) || seconds < 5) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(RESUME_KEY) || '{}');
+    all[String(realid)] = seconds;
+    localStorage.setItem(RESUME_KEY, JSON.stringify(all));
+  } catch {}
+}
+function chooseResume(realid, title) {
+  const previous = readResume(realid);
+  if (previous < 30) return Promise.resolve(0);
+  document.getElementById('resumeMessage').textContent =
+    `لديك مشاهدة سابقة عند ${formatPlaybackTime(previous)}. ماذا تريد؟`;
+  const modal = document.getElementById('resumeModal');
+  modal.style.display = 'flex';
+  return new Promise(resolve => {
+    pendingResumeResolve = resolve;
+    document.getElementById('resumeContinue').onclick = () => {
+      modal.style.display = 'none'; pendingResumeResolve = null; resolve(previous);
+    };
+    document.getElementById('resumeRestart').onclick = () => {
+      modal.style.display = 'none'; pendingResumeResolve = null; resolve(0);
+    };
+  });
+}
+function formatPlaybackTime(seconds) {
+  const n = Math.floor(seconds || 0), h = Math.floor(n/3600), m = Math.floor((n%3600)/60), s = n%60;
+  return h ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${m}:${String(s).padStart(2,'0')}`;
+}
+function toggleQualityMenu() {
+  const select = document.getElementById('qualitySelect');
+  if (!select || select.disabled) { toast('لا توجد جودات إضافية لهذا المصدر'); return; }
+  select.focus();
+  if (typeof select.showPicker === 'function') { try { select.showPicker(); } catch {} }
+}
 let currentExtractedLinks = [];
 let currentEpisodes = [];
 
@@ -836,7 +1002,7 @@ function renderPostCards(posts, append=false) {
     const card=document.createElement('div'); card.className='card';
     const imgSrc=posterUrl(p.thumbnail), title=escapeHtml(p.title||'بدون عنوان'), year=escapeHtml(p.year||'');
     const saved=favorites.some(x=>itemKey(x)===itemKey(p));
-    card.innerHTML=`<div class="poster-box">${imgSrc?`<img src="${escapeHtml(imgSrc)}" loading="lazy" decoding="async" alt="${title}">`:`<div style="height:100%;display:flex;align-items:center;justify-content:center;color:#777;">🎬 لا توجد صورة</div>`}<span class="card-badge ${p.is_series?'ser':''}">${p.is_series?'مسلسل':'فيلم'}</span>${year?`<span class="card-year">${year}</span>`:''}</div><div class="card-info"><div class="card-title">${title}</div></div><div class="card-actions"><button class="fav-btn ${saved?'saved':''}" type="button">${saved?'❤️ محفوظ':'♡ أضف للمفضلة'}</button></div>`;
+    card.innerHTML=`<div class="poster-box">${imgSrc?`<img src="${escapeHtml(imgSrc)}" loading="lazy" decoding="async" alt="${title}">`:`<div style="height:100%;display:flex;align-items:center;justify-content:center;color:#777;">🎬 لا توجد صورة</div>`}<button class="fav-btn ${saved?'saved':''}" type="button" aria-label="${saved?'إزالة من المفضلة':'إضافة للمفضلة'}" title="${saved?'إزالة من المفضلة':'إضافة للمفضلة'}">${saved?'♥':'♡'}</button><span class="card-badge ${p.is_series?'ser':''}">${p.is_series?'مسلسل':'فيلم'}</span>${year?`<span class="card-year">${year}</span>`:''}</div><div class="card-info"><div class="card-title">${title}</div></div>`;
     const image=card.querySelector('img'); if(image)image.addEventListener('error',()=>image.replaceWith(Object.assign(document.createElement('div'),{textContent:'🎬 لا توجد صورة',className:'image-fallback'})));
     card.onclick=()=>openItem(p); card.querySelector('.fav-btn').onclick=e=>{e.stopPropagation();toggleFavorite(p,e.currentTarget);}; grid.appendChild(card);
   });
@@ -992,27 +1158,20 @@ function renderEpisodesCards(eps) {
 
   currentEpisodes.forEach((ep, idx) => {
     const rid = ep.realid || ep.id;
-    const epNum = (ep.meta && ep.meta.number) ? `الحلقة ${ep.meta.number}` : `الحلقة ${idx + 1}`;
-    const epTitle = ep.title || epNum;
-    const card = document.createElement('div');
+    const episodeNumber = (ep.meta && ep.meta.number) ? ep.meta.number : (idx + 1);
+    const epTitle = ep.title || `الحلقة ${episodeNumber}`;
+    const card = document.createElement('button');
+    card.type = 'button';
     card.className = 'ep-card' + (idx === 0 ? ' active' : '');
-    card.innerHTML = `
-      <div class="ep-sub">${escapeHtml(ep.season_label ? ep.season_label + ' • ' : '')}${escapeHtml(epNum)}</div>
-      <div class="ep-name">${escapeHtml(epTitle)}</div>
-      <div class="ep-btns">
-        <button type="button" class="ep-play-btn">▶ تشغيل</button>
-      </div>
-    `;
+    card.textContent = String(episodeNumber);
+    card.title = epTitle;
+    card.setAttribute('aria-label', `تشغيل الحلقة ${episodeNumber}: ${epTitle}`);
     const selectAndPlay = () => {
       epsCards.querySelectorAll('.ep-card').forEach(x => x.classList.remove('active'));
       card.classList.add('active');
       playStream(rid, epTitle);
     };
-    card.onclick = (e) => {
-      if (e.target.tagName === 'BUTTON') return;
-      selectAndPlay();
-    };
-    card.querySelector('.ep-play-btn').onclick = selectAndPlay;
+    card.onclick = selectAndPlay;
     epsCards.appendChild(card);
   });
 
@@ -1058,7 +1217,8 @@ async function playStream(realid, title) {
   select.disabled = sources.length < 2;
   select.onchange = () => startVideo(sources[Number(select.value)]);
   select.value = '0';
-  startVideo(sources[0]);
+  const resumeAt = await chooseResume(realid, title);
+  startVideo(sources[0], resumeAt, realid);
 }
 
 function renderLinksBox(links, titleNow) {
@@ -1098,10 +1258,11 @@ function toggleVideoFit() {
   ];
   videoFitMode = (videoFitMode + 1) % modes.length;
   video.style.objectFit = modes[videoFitMode].fit;
-  btn.textContent = `▣ قياس: ${modes[videoFitMode].label}`;
+  btn.textContent = '▣';
+  btn.title = `قياس الفيديو: ${modes[videoFitMode].label}`;
 }
 
-function startVideo(src) {
+function startVideo(src, resumeAt = 0, resumeId = '') {
   const video = document.getElementById('video');
   const select = document.getElementById('qualitySelect');
   const actual = document.getElementById('actualQuality');
@@ -1116,10 +1277,27 @@ function startVideo(src) {
   actual.textContent = '—p';
   video.style.objectFit = 'contain';
   videoFitMode = 0;
-  document.getElementById('videoFitBtn').textContent = '▣ قياس: احتواء';
+  document.getElementById('videoFitBtn').textContent = '▣';
+  document.getElementById('videoFitBtn').title = 'قياس الفيديو: احتواء';
 
+  let resumeApplied = false;
   video.onloadedmetadata = () => {
     if (video.videoHeight > 0) actual.textContent = `${video.videoHeight}p`;
+    if (!resumeApplied && resumeAt > 0 && Number.isFinite(video.duration) && resumeAt < video.duration - 8) {
+      video.currentTime = resumeAt;
+      resumeApplied = true;
+    }
+  };
+  video.ontimeupdate = () => {
+    if (resumeId && video.currentTime > 5) {
+      if (Number.isFinite(video.duration) && video.duration - video.currentTime < 45) {
+        try {
+          const all = JSON.parse(localStorage.getItem(RESUME_KEY) || '{}');
+          delete all[String(resumeId)];
+          localStorage.setItem(RESUME_KEY, JSON.stringify(all));
+        } catch {}
+      } else saveResume(resumeId, video.currentTime);
+    }
   };
   video.onerror = () => {
     const err = video.error;
