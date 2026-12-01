@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-سكربتات هكرز عراقيين — النسخة النهائية الكاملة (PRO ULTIMATE)
+دراما الاميري — منصة الأفلام والمسلسلات
 ===============================================================
 - بدون مكتبات خارجية (مكتبات بايثون القياسية فقط — يعمل مباشرة بدون تثبيت)
 - مفصول تماماً عن ايجي ديد (سحب مباشر وسريع عبر API ذكي + كاش فوري)
@@ -15,14 +15,13 @@
 from __future__ import annotations
 
 import json
-import os
 import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import webbrowser
+import os
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -216,14 +215,14 @@ def warmup_cache() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Dark Red x Black UI ("سكربتات هكرز عراقيين")
+# Dark Red x Black UI ("دراما الاميري")
 # ---------------------------------------------------------------------------
 HTML_PAGE = r"""<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>سكربتات هكرز عراقيين | أفلام ومسلسلات</title>
+  <title>دراما الاميري | أفلام ومسلسلات</title>
   <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
   <style>
     :root {
@@ -489,7 +488,7 @@ HTML_PAGE = r"""<!doctype html>
 <body>
 <header>
   <div class="brand">
-    <span>⚡ سكربتات هكرز عراقيين</span>
+    <span>🎬 دراما الاميري</span>
     <span class="brand-tag">ULTIMATE</span>
   </div>
   <div class="type-tabs">
@@ -997,15 +996,57 @@ function renderLinksBox(links, titleNow) {
 function startVideo(src) {
   document.getElementById('streamInfo').textContent = `▶ يعمل الآن: ${src.label}`;
   const video = document.getElementById('video');
+  const qDiv = document.getElementById('qualities');
   if (hls) { hls.destroy(); hls = null; }
   if (!plyr) { plyr = new Plyr(video); }
 
+  // For adaptive HLS streams, expose only the quality levels actually
+  // advertised by the stream manifest. Never invent unavailable qualities.
   if (src.type === 'hls' && Hls.isSupported()) {
     hls = new Hls();
-    hls.loadSource(src.proxied);
-    hls.attachMedia(video);
-    hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+    const activeHls = hls;
+    activeHls.loadSource(src.proxied);
+    activeHls.attachMedia(video);
+    activeHls.on(Hls.Events.MANIFEST_PARSED, () => {
+      const levels = activeHls.levels || [];
+      qDiv.innerHTML = '';
+      if (levels.length > 1) {
+        const autoBtn = document.createElement('button');
+        autoBtn.type = 'button';
+        autoBtn.className = 'btn primary';
+        autoBtn.textContent = 'تلقائي';
+        autoBtn.onclick = () => {
+          activeHls.currentLevel = -1;
+          qDiv.querySelectorAll('button').forEach(x => x.classList.remove('primary'));
+          autoBtn.classList.add('primary');
+        };
+        qDiv.appendChild(autoBtn);
+
+        const seen = new Set();
+        levels.map((level, index) => ({height: level.height || 0, index}))
+          .sort((a, b) => a.height - b.height)
+          .forEach(item => {
+            const label = item.height ? `${item.height}p` : `جودة ${item.index + 1}`;
+            if (seen.has(label)) return;
+            seen.add(label);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn';
+            btn.textContent = label;
+            btn.onclick = () => {
+              activeHls.currentLevel = item.index;
+              qDiv.querySelectorAll('button').forEach(x => x.classList.remove('primary'));
+              btn.classList.add('primary');
+            };
+            qDiv.appendChild(btn);
+          });
+      } else {
+        qDiv.innerHTML = '<span style="font-size:12px;color:#fca5a5">مصدر بجودة واحدة</span>';
+      }
+      video.play().catch(() => {});
+    });
   } else {
+    qDiv.innerHTML = '<span style="font-size:12px;color:#fca5a5">لا توجد جودات متعددة معلنة لهذا الرابط</span>';
     video.src = src.proxied;
     video.play().catch(() => {});
   }
@@ -1240,11 +1281,9 @@ class HackersIQHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=warmup_cache, daemon=True).start()
-    url = f"http://{HOST}:{PORT}"
     print("=" * 54)
-    print("  سكربتات هكرز عراقيين — ULTIMATE PRO")
-    print(f"  الموقع يعمل الآن على: {url}")
+    print("  دراما الاميري — منصة الأفلام والمسلسلات")
+    print(f"  Server listening on {HOST}:{PORT}")
     print("  لا يحتاج تثبيت أي مكتبات خارجية")
     print("=" * 54)
-    threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     ThreadingHTTPServer((HOST, PORT), HackersIQHandler).serve_forever()
