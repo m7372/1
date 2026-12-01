@@ -932,7 +932,7 @@ async function openItem(p) {
     document.getElementById('seriesTitle').textContent = post.title || p.title;
     strip.innerHTML = '';
     epsCards.innerHTML = '';
-    csb.style.display = 'none';
+    if (csb) csb.style.display = 'none';
 
     if (seasons.length > 1 && (post.series_slug || p.series_slug)) {
       const rootSlug = post.series_slug || p.series_slug;
