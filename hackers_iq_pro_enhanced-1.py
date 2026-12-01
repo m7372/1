@@ -649,20 +649,11 @@ HTML_PAGE = r"""<!doctype html>
             <strong id="seriesTitle" style="font-size:15px;color:#fff;"></strong>
             <span id="epCount" style="font-size:12px;color:#fca5a5;margin-right:6px;"></span>
           </div>
-          <button type="button" class="btn green" id="copySeasonBtn" style="display:none;" onclick="copySeasonLinks()">📋 نسخ روابط كل حلقات الموسم</button>
         </div>
         <div id="seasonStrip" class="season-strip"></div>
         <div id="epsCards" class="eps-cards"></div>
       </div>
 
-      <!-- Extracted Links Box -->
-      <div class="links-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <strong style="color:#fff;font-size:14px;">🔗 كافة الروابط والمصادر المستخرجة</strong>
-          <button type="button" class="btn green" onclick="copyAllLinks()">📋 نسخ جميع الروابط دفعة واحدة</button>
-        </div>
-        <div id="linksContainer" style="display:flex;flex-direction:column;gap:8px;"></div>
-      </div>
     </div>
   </section>
 
@@ -996,7 +987,7 @@ function renderEpisodesCards(eps) {
   const csb = document.getElementById('copySeasonBtn');
   currentEpisodes = eps || [];
   document.getElementById('epCount').textContent = `(${currentEpisodes.length} حلقة)`;
-  csb.style.display = currentEpisodes.length ? 'inline-flex' : 'none';
+  if (csb) csb.style.display = 'none';
   epsCards.innerHTML = '';
 
   currentEpisodes.forEach((ep, idx) => {
@@ -1022,8 +1013,6 @@ function renderEpisodesCards(eps) {
       selectAndPlay();
     };
     card.querySelector('.ep-play-btn').onclick = selectAndPlay;
-    card.querySelector('.ep-copy-btn').onclick = function() { copyEpLink(rid, this); };
-    card.querySelector('.ep-dl-btn').onclick = () => dlEpLink(rid, epTitle);
     epsCards.appendChild(card);
   });
 
