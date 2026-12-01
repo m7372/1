@@ -90,6 +90,62 @@ def api_get(params: dict, use_cache: bool = True):
         return data
 
 
+def response_posts(data):
+    """Accept the common API response shapes without assuming a dict."""
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if not isinstance(data, dict):
+        return []
+    for key in ("posts", "data", "results", "items", "episodes"):
+        value = data.get(key)
+        if isinstance(value, list):
+            return [x for x in value if isinstance(x, dict)]
+        if isinstance(value, dict):
+            nested = response_posts(value)
+            if nested:
+                return nested
+    return []
+
+
+def response_total_pages(data):
+    if not isinstance(data, dict):
+        return 1
+    value = data.get("total_pages") or data.get("pages") or data.get("last_page") or 1
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 1
+
+
+def fetch_season_episodes(season_slug: str):
+    if not season_slug:
+        raise ValueError("رابط الموسم (season_slug) غير موجود في بيانات المسلسل")
+    first = api_get({"action": "posts", "season_slug": season_slug, "page": "1", "per_page": "100"}, use_cache=False)
+    raw = response_posts(first)
+    pages = response_total_pages(first)
+    if pages > 1:
+        page_nums = range(2, min(pages + 1, 12))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            more = list(pool.map(lambda n: api_get({"action": "posts", "season_slug": season_slug, "page": str(n), "per_page": "100"}, use_cache=False), page_nums))
+        for item in more:
+            raw.extend(response_posts(item))
+    # Deduplicate episodes by stable id, then sort numerically when available.
+    unique, seen = [], set()
+    for ep in raw:
+        key = str(ep.get("realid") or ep.get("id") or ep.get("slug") or "")
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(ep)
+    normalized = [normalize_post(ep) for ep in unique]
+    def episode_number(item):
+        meta = item.get("meta") or {}
+        raw_num = meta.get("number") or meta.get("episode_number") or meta.get("episode") or 0
+        match = re.search(r"\d+", str(raw_num))
+        return int(match.group()) if match else 0
+    normalized.sort(key=episode_number)
+    return normalized
+
+
 def normalize_post(p: dict) -> dict:
     meta = p.get("meta") or {}
     series_slug = p.get("series_slug") or p.get("serienameslug") or ""
@@ -222,7 +278,7 @@ HTML_PAGE = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>دراما رزان الاميري | أفلام ومسلسلات</title>
+  <title>دراما الاميري | أفلام ومسلسلات</title>
   <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
   <style>
     :root {
@@ -710,9 +766,13 @@ async function copySeasonLinks() {
 async function api(path) {
   const r = await fetch(path, { headers: { 'Accept': 'application/json' } });
   const type = r.headers.get('content-type') || '';
-  if (!r.ok) throw new Error(`تعذر الاتصال بالخادم (${r.status})`);
-  if (!type.includes('application/json')) throw new Error('استجابة غير متوقعة من الخادم');
-  return r.json();
+  if (!type.includes('application/json')) throw new Error(`استجابة غير متوقعة من الخادم (${r.status})`);
+  const payload = await r.json();
+  if (!r.ok || (payload && payload.error)) {
+    const detail = payload && (payload.detail || payload.error);
+    throw new Error(detail || `تعذر الاتصال بالخادم (${r.status})`);
+  }
+  return payload;
 }
 
 function escapeHtml(value) {
@@ -920,14 +980,14 @@ async function loadAllSeasonsEpisodes(seriesSlug) {
   const epsCards = document.getElementById('epsCards');
   epsCards.innerHTML = '<span style="color:#94a3b8;font-size:13px;">⏳ جاري سحب كل المواسم والحلقات...</span>';
   try { const eps = await api('/api/all-seasons-episodes?series_slug=' + encodeURIComponent(seriesSlug)); renderEpisodesCards(eps || []); }
-  catch { epsCards.innerHTML = '<div class="empty-state">تعذر تحميل الحلقات. حاول مرة أخرى.</div>'; }
+  catch (err) { epsCards.innerHTML = `<div class="empty-state">تعذر تحميل الحلقات.<br><small>${escapeHtml(err.message || 'خطأ غير معروف')}</small></div>`; }
 }
 
 async function loadEpisodes(slug) {
   const epsCards = document.getElementById('epsCards');
   epsCards.innerHTML = '<span style="color:#94a3b8;font-size:13px;">⏳ جاري سحب كارتات الحلقات...</span>';
   try { const eps = await api('/api/episodes?season_slug=' + encodeURIComponent(slug)); renderEpisodesCards(eps || []); }
-  catch { epsCards.innerHTML = '<div class="empty-state">تعذر تحميل الحلقات. حاول مرة أخرى.</div>'; }
+  catch (err) { epsCards.innerHTML = `<div class="empty-state">تعذر تحميل الحلقات.<br><small>${escapeHtml(err.message || 'خطأ غير معروف')}</small></div>`; }
 }
 
 function renderEpisodesCards(eps) {
@@ -1189,55 +1249,41 @@ class HackersIQHandler(BaseHTTPRequestHandler):
 
             if parsed.path == "/api/detail":
                 pid = qs.get("id", [""])[0]
-                data = api_get({"action": "posts", "id": pid})
-                arr = data.get("posts") or []
-                post = normalize_post(arr[0]) if arr else {}
+                data = api_get({"action": "posts", "id": pid}, use_cache=False)
+                arr = response_posts(data)
+                direct = data if isinstance(data, dict) and (data.get("id") or data.get("realid")) else {}
+                source_post = arr[0] if arr else direct
+                post = normalize_post(source_post) if source_post else {}
                 seasons = []
-                if post.get("series_slug"):
-                    seasons = api_get({"action": "seasons", "series_slug": post["series_slug"]})
-                    if not isinstance(seasons, list):
-                        seasons = []
-                return self._send_json({"post": post, "seasons": seasons})
+                series_slug = post.get("series_slug") or post.get("meta", {}).get("series_slug") or ""
+                if series_slug:
+                    season_data = api_get({"action": "seasons", "series_slug": series_slug}, use_cache=False)
+                    if isinstance(season_data, list):
+                        seasons = season_data
+                    elif isinstance(season_data, dict):
+                        seasons = season_data.get("seasons") or season_data.get("data") or []
+                return self._send_json({"post": post, "seasons": seasons if isinstance(seasons, list) else []})
 
             if parsed.path == "/api/episodes":
-                slug = qs.get("season_slug", [""])[0]
-                first = api_get({"action": "posts", "season_slug": slug, "page": "1", "per_page": "100"})
-                raw_eps = list(first.get("posts") or [])
-                tp = int(first.get("total_pages") or 1)
-                if tp > 1:
-                    with ThreadPoolExecutor(max_workers=6) as pool:
-                        more = list(pool.map(
-                            lambda p: api_get({"action": "posts", "season_slug": slug, "page": str(p), "per_page": "100"}),
-                            range(2, min(tp + 1, 12)),
-                        ))
-                    for m in more:
-                        raw_eps.extend(m.get("posts") or [])
-                eps = [normalize_post(p) for p in raw_eps]
-                eps.sort(key=lambda x: int(str((x.get("meta") or {}).get("number") or "0") or 0))
-                return self._send_json(eps)
+                slug = qs.get("season_slug", [""])[0].strip()
+                try:
+                    return self._send_json(fetch_season_episodes(slug))
+                except Exception as exc:
+                    return self._send_json({"error": "تعذر جلب حلقات الموسم", "detail": str(exc)}, 502)
 
             if parsed.path == "/api/all-seasons-episodes":
                 series_slug = qs.get("series_slug", [""])[0]
-                seasons = api_get({"action": "seasons", "series_slug": series_slug})
-                if not isinstance(seasons, list):
-                    seasons = []
+                if not series_slug:
+                    return self._send_json({"error": "رابط المسلسل غير موجود"}, 400)
+                seasons_data = api_get({"action": "seasons", "series_slug": series_slug}, use_cache=False)
+                seasons = seasons_data if isinstance(seasons_data, list) else (seasons_data.get("seasons") or seasons_data.get("data") or [] if isinstance(seasons_data, dict) else [])
 
                 def fetch_season_all(s_obj: dict):
                     s_slug = s_obj.get("slug") or s_obj.get("season_slug") or ""
                     s_name = s_obj.get("name") or s_obj.get("title") or s_slug
-                    first = api_get({"action": "posts", "season_slug": s_slug, "page": "1", "per_page": "100"})
-                    raw_eps = list(first.get("posts") or [])
-                    tp = int(first.get("total_pages") or 1)
-                    if tp > 1:
-                        with ThreadPoolExecutor(max_workers=4) as p2:
-                            more = list(p2.map(
-                                lambda p: api_get({"action": "posts", "season_slug": s_slug, "page": str(p), "per_page": "100"}),
-                                range(2, min(tp + 1, 10)),
-                            ))
-                        for m in more:
-                            raw_eps.extend(m.get("posts") or [])
-                    eps = [normalize_post(p) for p in raw_eps]
-                    eps.sort(key=lambda x: int(str((x.get("meta") or {}).get("number") or "0") or 0))
+                    if not s_slug:
+                        return []
+                    eps = fetch_season_episodes(s_slug)
                     for e in eps:
                         e["season_label"] = s_name
                     return eps
