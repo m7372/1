@@ -12,18 +12,13 @@
   * daemon_threads + allow_reuse_address في السيرفر
   * حد أقصى لحجم الصور والاستجابات (DoS)
   * حماية DNS Rebinding في /proxy و /download
-  * إزالة مفاتيح API المكتوبة (إلزامية من البيئة)
   * إزالة الكود الميت (linksContainer, copySeasonBtn)
   * إضافة logging
   * debounce لحفظ الكاش على القرص
   * ThreadPool مشترك على مستوى الموديول
   * إصلاح ترتيب الحلقات عند غياب الرقم
   * تحسين التعامل مع أخطاء التشغيل
-
-التشغيل:
-  export API_APP_KEY=...   # إلزامي
-  export API_APP_SIG=...   # إلزامي
-  python AlameeereDrama_Updates_v10_Stable.py
+  * تصحيح المسافات البادئة في /api/episodes
 """
 
 from __future__ import annotations
@@ -43,8 +38,10 @@ import socket
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import warnings
 warnings.filterwarnings("ignore")
+
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
@@ -62,16 +59,13 @@ PORT = int(os.environ.get("PORT", "8092"))
 
 API_BASE = "https://wecima.bar/api.php"
 
-# مفاتيح API — مضمّنة في الكود مباشرة (تعديل بسيط)
+# مفاتيح API مضمّنة في الكود مباشرة
 _API_KEY = os.environ.get("API_APP_KEY", "sv_x9k2m7p4q8n3r6t1w5y0z")
 _API_SIG = os.environ.get("API_APP_SIG", "0de08ec6cd0526dcc699041ed8e6dfb3")
 _API_CHK = os.environ.get("API_APP_CHK", "cebe2159")
 _API_DEVICE_ID = os.environ.get("API_DEVICE_ID", "3b29c9ef4e872d8a")
 _API_DEVICE_NAME = os.environ.get("API_DEVICE_NAME", "Samsung SM-S901B")
 _API_USER_AGENT = os.environ.get("API_USER_AGENT", "okhttp/4.12.0")
-
-if not _API_KEY or not _API_SIG:
-    log.warning("API_APP_KEY أو API_APP_SIG غير مضبوطة في البيئة — قد تفشل الطلبات.")
 
 API_HEADERS = {
     "User-Agent": _API_USER_AGENT,
@@ -85,7 +79,7 @@ API_HEADERS = {
 SSL_CTX = ssl.create_default_context()
 
 # حدود الأمان
-MAX_IMAGE_BYTES = 5 * 1024 * 1024       # 5MB
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_PROXY_CHUNK = 65536
 MAX_API_TIMEOUT = 18
 MAX_PROXY_TIMEOUT = 25
@@ -93,15 +87,13 @@ MAX_DOWNLOAD_TIMEOUT = 30
 MAX_EPISODE_PAGES = 100
 MAX_BULK_IDS = 50
 MAX_CACHE_ENTRIES = 800
-CACHE_SAVE_INTERVAL = 30                 # ثواني بين كتابات القرص
+CACHE_SAVE_INTERVAL = 30
 
-# ---------------------------------------------------------------------------
 # ThreadPool مشترك
-# ---------------------------------------------------------------------------
 _POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="alameeere")
 
 # ---------------------------------------------------------------------------
-# Smart In-Memory TTL Cache
+# Cache
 # ---------------------------------------------------------------------------
 _CACHE: OrderedDict[str, tuple[object, float]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
@@ -111,7 +103,6 @@ if not os.path.isdir(os.path.dirname(_CACHE_FILE) or "."):
     _CACHE_FILE = "/tmp/alameeere_cache.json"
 
 _last_cache_save = 0.0
-
 
 def _load_disk_cache() -> None:
     try:
@@ -124,7 +115,6 @@ def _load_disk_cache() -> None:
         log.info("Loaded %d cache entries from disk", len(_CACHE))
     except (OSError, ValueError, TypeError) as exc:
         log.debug("No disk cache loaded: %s", exc)
-
 
 def _save_disk_cache(force: bool = False) -> None:
     global _last_cache_save
@@ -149,9 +139,7 @@ def _save_disk_cache(force: bool = False) -> None:
     except OSError as exc:
         log.warning("Failed to save disk cache: %s", exc)
 
-
 _load_disk_cache()
-
 
 def cache_get(key: str):
     with _CACHE_LOCK:
@@ -165,7 +153,6 @@ def cache_get(key: str):
         del _CACHE[key]
         return None
 
-
 def cache_set(key: str, val: object) -> None:
     with _CACHE_LOCK:
         _CACHE[key] = (val, time.time())
@@ -174,12 +161,10 @@ def cache_set(key: str, val: object) -> None:
             _CACHE.popitem(last=False)
     _save_disk_cache()
 
-
 # ---------------------------------------------------------------------------
-# URL validation (with DNS rebinding protection)
+# URL validation
 # ---------------------------------------------------------------------------
 def _resolve_public(host: str, port: int) -> list[str]:
-    """يرجع قائمة عناوين IP عامة صالحة أو يرفع ValueError."""
     try:
         ipaddress.ip_address(host)
         addresses = {host}
@@ -200,7 +185,6 @@ def _resolve_public(host: str, port: int) -> list[str]:
             raise ValueError(f"عنوان داخلي/خاص غير مسموح: {addr}")
     return list(addresses)
 
-
 def validate_public_http_url(raw_url: str) -> str:
     try:
         parsed = urllib.parse.urlsplit(raw_url)
@@ -215,19 +199,13 @@ def validate_public_http_url(raw_url: str) -> str:
     except (socket.gaierror, ValueError, OSError) as exc:
         raise ValueError(f"رابط المصدر مرفوض أو غير صالح: {exc}")
 
-
 def open_validated(raw_url: str, *, headers: dict | None = None, timeout: int = 25):
-    """
-    يفتح الرابط بعد التحقق، مع تثبيت أول IP مُتحقق منه
-    لتجنب DNS Rebinding (يُعيد حل DNS بين التحقق والاتصال).
-    """
     parsed = urllib.parse.urlsplit(raw_url)
     host = parsed.hostname.strip("[]").lower()
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     ips = _resolve_public(host, port)
     pinned_ip = ips[0]
 
-    # استبدال المضيف بالـ IP المثبت في الرابط
     netloc_ip = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
     if parsed.port:
         netloc_ip = f"{netloc_ip}:{parsed.port}"
@@ -240,7 +218,6 @@ def open_validated(raw_url: str, *, headers: dict | None = None, timeout: int = 
 
     req = urllib.request.Request(pinned_url, headers=req_headers)
     return urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX)
-
 
 # ---------------------------------------------------------------------------
 # API Client
@@ -261,9 +238,7 @@ def api_get(params: dict, use_cache: bool = True):
             cache_set(cache_key, data)
         return data
 
-
 def response_posts(data):
-    """يستخرج قائمة العناصر من عدة أشكال محتملة لاستجابة API."""
     if isinstance(data, list):
         return [x for x in data if isinstance(x, dict)]
     if not isinstance(data, dict):
@@ -278,7 +253,6 @@ def response_posts(data):
                 return nested
     return []
 
-
 def response_total_pages(data):
     if not isinstance(data, dict):
         return 1
@@ -287,7 +261,6 @@ def response_total_pages(data):
         return max(1, int(value))
     except (TypeError, ValueError):
         return 1
-
 
 # ---------------------------------------------------------------------------
 # Normalization
@@ -315,7 +288,6 @@ def normalize_post(p: dict) -> dict:
         "meta": meta,
     }
 
-
 def deduplicate_posts(posts: list[dict]) -> list[dict]:
     seen: set[str] = set()
     unique: list[dict] = []
@@ -332,32 +304,26 @@ def deduplicate_posts(posts: list[dict]) -> list[dict]:
         unique.append(p)
     return unique
 
-
 def is_series_category(cat_name: str) -> bool:
     c = urllib.parse.unquote_plus(cat_name or "")
     return any(k in c for k in ("مسلسلات", "رمضان", "برامج", "عروض"))
 
-
 # ---------------------------------------------------------------------------
-# Search — إصلاح v10
+# Search
 # ---------------------------------------------------------------------------
-# قواعد التطبيع العربي (تطابق كل أشكال الألف والياء والتاء المربوطة)
 _AR_NORMALIZE = str.maketrans({
     "أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا",
     "ى": "ي", "ئ": "ي", "ؤ": "و",
     "ة": "ه", "ۀ": "ه",
-    "ـ": "",   # تطويل
+    "ـ": "",
     "ً": "", "ٌ": "", "ٍ": "", "َ": "", "ُ": "", "ِ": "", "ّ": "", "ْ": "",
 })
-
 
 def normalize_arabic(text: str) -> str:
     if not text:
         return ""
     return str(text).translate(_AR_NORMALIZE).strip().casefold()
 
-
-# خرائط الأسماء البديلة (مفتاح عربي مطبَّع → بدائل)
 SEARCH_TITLE_ALIASES = {
     "الاصدقاء": ["Friends", "فريندز", "فريندس"],
     "friends": ["الاصدقاء", "فريندز", "فريندس"],
@@ -373,15 +339,7 @@ SEARCH_TITLE_ALIASES = {
     "dexter": ["ديكستر"],
 }
 
-
 def search_variants(term: str) -> list[str]:
-    """
-    يبني قائمة بدائل للبحث:
-    - النص الأصلي
-    - النص المطبَّع (بعد إزالة التشكيل وتوحيد الألف/الياء)
-    - بدائل من قاموس aliases
-    - إزالة "ال" التعريف للبحث الجزئي
-    """
     value = (term or "").strip()
     if not value:
         return []
@@ -391,16 +349,13 @@ def search_variants(term: str) -> list[str]:
     if normalized and normalized != value.casefold():
         variants.append(normalized)
 
-    # بدائل من القاموس (بمطابقة مطبَّعة)
     for key, aliases in SEARCH_TITLE_ALIASES.items():
         if normalize_arabic(key) == normalized:
             variants.extend(aliases)
 
-    # إزالة "ال" التعريف للبحث الجزئي (مثل: "الأميري" → "اميري")
     if normalized.startswith("ال") and len(normalized) > 3:
         variants.append(normalized[2:])
 
-    # إزالة التكرار مع الحفاظ على الترتيب
     result, seen = [], set()
     for item in variants:
         key = item.casefold().strip()
@@ -408,7 +363,6 @@ def search_variants(term: str) -> list[str]:
             seen.add(key)
             result.append(item)
     return result[:5]
-
 
 # ---------------------------------------------------------------------------
 # Fetching
@@ -442,7 +396,6 @@ def fetch_season_episodes(season_slug: str):
         for item in more:
             raw.extend(response_posts(item))
 
-    # إزالة التكرار بمفتاح ثابت
     unique, seen = [], set()
     for ep in raw:
         key = str(ep.get("realid") or ep.get("id") or ep.get("slug") or "")
@@ -463,7 +416,6 @@ def fetch_season_episodes(season_slug: str):
         match = re.search(r"\d+", str(raw_num))
         if match:
             return int(match.group())
-        # fallback: استخدام id الرقمي إذا وُجد (بدلاً من 0 للجميع)
         rid = str(item.get("realid") or item.get("id") or "")
         m2 = re.search(r"\d+", rid)
         return int(m2.group()) if m2 else 0
@@ -471,20 +423,16 @@ def fetch_season_episodes(season_slug: str):
     normalized.sort(key=episode_number)
     return normalized
 
-
 def fetch_bulk_posts(media_type: str, category: str, search: str, ui_page: int) -> dict:
-    """جلب 3 صفحات متوازية لكل صفحة UI لنتائج فورية بدون تكرار."""
     pages_per_ui = 3
     start_page = (ui_page - 1) * pages_per_ui + 1
     clean_cat = urllib.parse.unquote_plus(category or "")
 
-    # ---------- وضع البحث ----------
     if search:
         variants = search_variants(search)
         if not variants:
             return {"posts": [], "total": 0, "total_pages": 1, "page": ui_page}
 
-        # نبني طلبات متعددة: كل بديل × (نوعين)
         tasks = []
         for term in variants:
             tasks.append((term, "series"))
@@ -518,7 +466,6 @@ def fetch_bulk_posts(media_type: str, category: str, search: str, ui_page: int) 
             "page": ui_page,
         }
 
-    # ---------- وضع "الكل" ----------
     if media_type == "all" and not clean_cat:
         def _get(params):
             return api_get(params)
@@ -549,7 +496,6 @@ def fetch_bulk_posts(media_type: str, category: str, search: str, ui_page: int) 
         total_s = int(rs1.get("total") or 0)
         pages_m = response_total_pages(rm1)
         pages_s = response_total_pages(rs1)
-        # صفحات الأفلام والمسلسلات تُجمع (لأننا نعرض الاثنين معاً)
         tp_ui = max(1, (pages_m + pages_s) // 2)
 
         return {
@@ -559,7 +505,6 @@ def fetch_bulk_posts(media_type: str, category: str, search: str, ui_page: int) 
             "page": ui_page,
         }
 
-    # ---------- وضع نوع/قسم محدد ----------
     def fetch_one(p_num: int):
         params = {"action": "posts", "page": str(p_num), "per_page": "50"}
         if clean_cat:
@@ -588,7 +533,6 @@ def fetch_bulk_posts(media_type: str, category: str, search: str, ui_page: int) 
         "page": ui_page,
     }
 
-
 def warmup_cache() -> None:
     try:
         _POOL.submit(api_get, {"action": "categories"})
@@ -599,9 +543,8 @@ def warmup_cache() -> None:
     except Exception as exc:
         log.warning("Cache warmup failed: %s", exc)
 
-
 # ---------------------------------------------------------------------------
-# HTML — تم تبسيط الأجزاء الميتة (linksContainer, copySeasonBtn)
+# HTML
 # ---------------------------------------------------------------------------
 HTML_PAGE = r"""<!doctype html>
 <html lang="ar" dir="rtl">
@@ -994,7 +937,6 @@ function saveResume(realid, seconds) {
   } catch {}
 }
 
-// إصلاح: حل الـ Promise عند إغلاق المودال بأي طريقة
 let pendingResumeResolve = null;
 let pendingResumeRealid = null;
 function _closeResumeModal(value) {
@@ -1018,7 +960,6 @@ function chooseResume(realid, title) {
   });
 }
 
-// مستمعون عامون لحل الـ Promise عند الإغلاق بأي طريقة
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && pendingResumeResolve) _closeResumeModal(0);
 });
@@ -1039,7 +980,6 @@ function toggleQualityMenu() {
   if (typeof select.showPicker === 'function') {
     try { select.showPicker(); return; } catch {}
   }
-  // fallback: فتح القائمة برمجياً
   select.focus();
   select.size = select.options.length > 1 ? select.options.length : 1;
   const restore = () => { select.size = 0; document.removeEventListener('click', restore); };
@@ -1431,14 +1371,12 @@ loadCategories().then(loadList);
 </html>
 """
 
-
 # ---------------------------------------------------------------------------
 # HTTP Server
 # ---------------------------------------------------------------------------
 class SecureThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
-
 
 class HackersIQHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -1497,9 +1435,8 @@ class HackersIQHandler(BaseHTTPRequestHandler):
 
             if parsed.path == "/api/episodes":
                 slug = qs.get("season_slug", [""])[0].strip()
-                try {
+                try:
                     return self._send_json(fetch_season_episodes(slug))
-                }
                 except Exception as exc:
                     log.exception("Failed to fetch episodes")
                     return self._send_json({"error": "تعذر جلب حلقات الموسم", "detail": str(exc)}, 502)
@@ -1696,7 +1633,6 @@ class HackersIQHandler(BaseHTTPRequestHandler):
             return
 
         self.send_error(404)
-
 
 if __name__ == "__main__":
     threading.Thread(target=warmup_cache, daemon=True).start()
