@@ -23,6 +23,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import os
+import ipaddress
+import socket
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,12 +34,12 @@ PORT = int(os.environ.get("PORT", "8092"))
 
 API_BASE = "https://wecima.bar/api.php"
 API_HEADERS = {
-    "User-Agent": "okhttp/4.12.0",
-    "X-App-Key": "sv_x9k2m7p4q8n3r6t1w5y0z",
-    "X-App-Sig": "0de08ec6cd0526dcc699041ed8e6dfb3",
-    "X-App-Chk": "cebe2159",
-    "X-Device-ID": "3b29c9ef4e872d8a",
-    "X-Device-Name": "Samsung SM-S901B",
+    "User-Agent": os.environ.get("API_USER_AGENT", "okhttp/4.12.0"),
+    "X-App-Key": os.environ.get("API_APP_KEY", "sv_x9k2m7p4q8n3r6t1w5y0z"),
+    "X-App-Sig": os.environ.get("API_APP_SIG", "0de08ec6cd0526dcc699041ed8e6dfb3"),
+    "X-App-Chk": os.environ.get("API_APP_CHK", "cebe2159"),
+    "X-Device-ID": os.environ.get("API_DEVICE_ID", "3b29c9ef4e872d8a"),
+    "X-Device-Name": os.environ.get("API_DEVICE_NAME", "Samsung SM-S901B"),
 }
 
 SSL_CTX = ssl.create_default_context()
@@ -48,6 +50,42 @@ SSL_CTX = ssl.create_default_context()
 _CACHE: OrderedDict[str, tuple[object, float]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 CACHE_TTL = 604800
+_CACHE_FILE = os.environ.get("CACHE_FILE", "/var/data/alameeere_cache.json")
+if not os.path.isdir(os.path.dirname(_CACHE_FILE) or "."):
+    _CACHE_FILE = "/tmp/alameeere_cache.json"
+
+def _load_disk_cache() -> None:
+    try:
+        with open(_CACHE_FILE, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        now = time.time()
+        for key, entry in saved.items():
+            if isinstance(entry, list) and len(entry) == 2 and now - float(entry[1]) < CACHE_TTL:
+                _CACHE[key] = (entry[0], float(entry[1]))
+    except (OSError, ValueError, TypeError):
+        pass
+
+def _save_disk_cache() -> None:
+    try:
+        folder = os.path.dirname(_CACHE_FILE)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        # Persist only JSON-safe values. Image responses contain bytes and stay
+        # in memory; attempting to dump them directly would break cache writes.
+        serializable = {}
+        for key, (value, ts) in _CACHE.items():
+            try:
+                json.dumps(value, ensure_ascii=False)
+                serializable[key] = [value, ts]
+            except (TypeError, ValueError):
+                continue
+        with open(_CACHE_FILE + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(serializable, f, ensure_ascii=False)
+        os.replace(_CACHE_FILE + ".tmp", _CACHE_FILE)
+    except OSError:
+        pass
+
+_load_disk_cache()
 
 
 def cache_get(key: str):
@@ -69,7 +107,27 @@ def cache_set(key: str, val: object) -> None:
         _CACHE.move_to_end(key)
         if len(_CACHE) > 800:
             _CACHE.popitem(last=False)
+        _save_disk_cache()
 
+
+
+def validate_public_http_url(raw_url: str) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("رابط غير صالح")
+        host = parsed.hostname.strip("[]").lower()
+        if host in ("localhost",) or host.endswith((".localhost", ".local")):
+            raise ValueError("هذا المضيف غير مسموح")
+        try:
+            addresses = {ipaddress.ip_address(host)}
+        except ValueError:
+            addresses = {ipaddress.ip_address(item[4][0]) for item in socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)}
+        if not addresses or any(not addr.is_global for addr in addresses):
+            raise ValueError("العنوان الداخلي أو الخاص غير مسموح")
+        return raw_url
+    except (socket.gaierror, ValueError, OSError) as exc:
+        raise ValueError(f"رابط المصدر مرفوض أو غير صالح: {exc}")
 
 # ---------------------------------------------------------------------------
 # Smart API Client & Deduplication
@@ -125,7 +183,7 @@ def fetch_season_episodes(season_slug: str):
     raw = response_posts(first)
     pages = response_total_pages(first)
     if pages > 1:
-        page_nums = range(2, min(pages + 1, 12))
+        page_nums = range(2, min(pages + 1, 101))
         with ThreadPoolExecutor(max_workers=4) as pool:
             more = list(pool.map(lambda n: api_get({"action": "posts", "season_slug": season_slug, "page": str(n), "per_page": "100"}, use_cache=False), page_nums))
         for item in more:
@@ -585,7 +643,7 @@ HTML_PAGE = r"""<!doctype html>
       .theater-topbar { align-items: flex-start; }
       .theater-topbar > div:first-child { width: 100%; }
       .theater-topbar > div:last-child { width: 100%; justify-content: space-between; }
-      .eps-cards { grid-template-columns: 1fr; max-height: 48vh; }
+      .eps-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); max-height: 48vh; gap: 7px; }
       .pager { gap: 7px; }
       .pager .btn { padding: 8px 10px; }
     }
@@ -659,7 +717,7 @@ HTML_PAGE = r"""<!doctype html>
     .brand-tag { display:none !important; }
     .theater { scroll-margin-top:0; }
     .player-dock {
-      position:sticky; top:0; z-index:80;
+      position:sticky; top:0; z-index:120;
       background:#000; border-bottom:1px solid #332a1b;
       box-shadow:0 8px 24px rgba(0,0,0,.55);
     }
@@ -705,6 +763,15 @@ HTML_PAGE = r"""<!doctype html>
       .player-dock .theater-topbar > div:last-child { width:auto; }
       .player-icon-controls { top:7px; right:7px; }
       .resume-actions { grid-template-columns:1fr; }
+    }
+
+  
+    .theater { overflow:visible; }
+    .player-dock { width:100%; }
+    .player-dock .player-stage { isolation:isolate; }
+    @media (max-width:720px) {
+      .player-dock { position:sticky; top:0; }
+      .eps-cards { grid-template-columns:repeat(5,minmax(0,1fr)) !important; }
     }
 
   </style>
@@ -1485,8 +1552,10 @@ class HackersIQHandler(BaseHTTPRequestHandler):
 
             if parsed.path == "/img-proxy":
                 target = qs.get("url", [""])[0]
-                if not target.startswith("http"):
-                    self.send_error(400)
+                try:
+                    target = validate_public_http_url(target)
+                except ValueError as exc:
+                    self.send_error(400, str(exc))
                     return
                 cached_img = cache_get(f"img:{target}")
                 if cached_img is not None:
@@ -1509,8 +1578,10 @@ class HackersIQHandler(BaseHTTPRequestHandler):
                 target = qs.get("url", [""])[0]
                 title = qs.get("title", ["video"])[0]
                 ua = qs.get("ua", [""])[0] or API_HEADERS["User-Agent"]
-                if not target.startswith("http"):
-                    self.send_error(400)
+                try:
+                    target = validate_public_http_url(target)
+                except ValueError as exc:
+                    self.send_error(400, str(exc))
                     return
                 safe_name = "".join(ch if ch.isalnum() or ch in " _-" else "_" for ch in title).strip()[:60] or "video"
                 ext = ".m3u8" if ".m3u8" in target.lower() else ".mp4"
@@ -1532,8 +1603,10 @@ class HackersIQHandler(BaseHTTPRequestHandler):
             if parsed.path == "/proxy":
                 target = qs.get("url", [""])[0]
                 ua = qs.get("ua", [""])[0] or API_HEADERS["User-Agent"]
-                if not target.startswith("http"):
-                    self.send_error(400)
+                try:
+                    target = validate_public_http_url(target)
+                except ValueError as exc:
+                    self.send_error(400, str(exc))
                     return
                 headers = {"User-Agent": ua}
                 if "Range" in self.headers:
@@ -1544,13 +1617,23 @@ class HackersIQHandler(BaseHTTPRequestHandler):
                     if "mpegurl" in ctype.lower() or ".m3u8" in target.lower():
                         text = resp.read().decode("utf-8", errors="ignore")
                         rewritten = []
+                        def proxy_url(raw_url: str) -> str:
+                            absolute = urllib.parse.urljoin(target, raw_url.strip())
+                            return (f"/proxy?url={urllib.parse.quote(absolute, safe='')}"
+                                    f"&ua={urllib.parse.quote(ua, safe='')}")
+
                         for line in text.splitlines():
-                            s = line.strip()
-                            if s and not s.startswith("#"):
-                                abs_u = urllib.parse.urljoin(target, s)
-                                rewritten.append(
-                                    f"/proxy?url={urllib.parse.quote(abs_u, safe='')}&ua={urllib.parse.quote(ua, safe='')}"
-                                )
+                            stripped = line.strip()
+                            if stripped and not stripped.startswith("#"):
+                                rewritten.append(proxy_url(stripped))
+                            elif stripped.startswith("#") and 'URI="' in stripped.upper():
+                                # Rewrite key/map/iframe URI attributes as well as
+                                # ordinary segment lines (AES keys, init maps, etc.).
+                                rewritten.append(re.sub(
+                                    r'URI="([^"]+)"',
+                                    lambda m: 'URI="' + proxy_url(m.group(1)) + '"',
+                                    line, flags=re.IGNORECASE
+                                ))
                             else:
                                 rewritten.append(line)
                         out = "\n".join(rewritten).encode("utf-8")
