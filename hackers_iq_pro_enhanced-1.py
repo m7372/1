@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import ssl
 import threading
 import time
@@ -26,8 +27,8 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-HOST = "127.0.0.1"
-PORT = 8092
+HOST = "0.0.0.0"
+PORT = int(os.environ.get("PORT", "8092"))
 
 API_BASE = "https://wecima.bar/api.php"
 API_HEADERS = {
