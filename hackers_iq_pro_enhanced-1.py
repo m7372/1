@@ -1063,6 +1063,9 @@ async function playStream(realid, title) {
 
 function renderLinksBox(links, titleNow) {
   const box = document.getElementById('linksContainer');
+  // The copy/download links panel was intentionally removed from the UI.
+  // Do not let its missing container interrupt episode playback.
+  if (!box) return;
   box.innerHTML = '';
   if (!links.length) {
     box.innerHTML = '<div style="color:#94a3b8;font-size:13px;">لا توجد روابط متاحة.</div>';
