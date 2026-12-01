@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-دراما رزان الاميري — منصة الأفلام والمسلسلات
+دراما الاميري — منصة الأفلام والمسلسلات
 ===============================================================
 - بدون مكتبات خارجية (مكتبات بايثون القياسية فقط — يعمل مباشرة بدون تثبيت)
 - مفصول تماماً عن ايجي ديد (سحب مباشر وسريع عبر API ذكي + كاش فوري)
@@ -222,7 +222,7 @@ HTML_PAGE = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>دراما الاميري | أفلام ومسلسلات</title>
+  <title>دراما رزان الاميري | أفلام ومسلسلات</title>
   <link rel="stylesheet" href="https://cdn.plyr.io/3.7.8/plyr.css" />
   <style>
     :root {
@@ -503,6 +503,44 @@ HTML_PAGE = r"""<!doctype html>
     .card, .theater, .modal, .season-card { border-color:#302c24 !important; }
     .theater-topbar { border-bottom-color:#302c24 !important; }
 
+  
+    /* Cleaner layout */
+    #catSelect { display:none !important; }
+    #catBar { margin: 8px 0 12px; padding: 2px 0 8px; }
+    .cat-pill { padding: 7px 12px; }
+    #seriesTitle { display:none !important; }
+    .links-box { display:none !important; }
+    #copySeasonBtn, .ep-copy-btn, .ep-dl-btn, .copy-btn, .dl-btn { display:none !important; }
+    .ep-btns { display:flex; }
+    .ep-play-btn { padding:7px 13px; }
+    .quality-control {
+      display:inline-flex; align-items:center; gap:5px;
+      padding:3px 6px; border:1px solid #51452d; border-radius:8px;
+      background:#101010; font-size:11px; white-space:nowrap;
+    }
+    .quality-control label { color:#d7bd7b; }
+    .quality-control select { width:auto; max-width:74px; padding:4px 5px; font-size:11px; }
+    #actualQuality { color:#e0c47e; font-size:12px; min-width:36px; }
+    .theater-topbar { padding:9px 10px; gap:7px; background:#050505; }
+    .theater-topbar > div:first-child { min-width:0; }
+    #nowPlaying { font-size:14px !important; }
+    .player-stage { position:relative; background:#000 !important; }
+    #video { background:#000 !important; object-fit:contain; }
+    .video-fit-btn {
+      position:absolute; z-index:5; top:9px; right:9px;
+      border:1px solid rgba(220,190,120,.65); border-radius:8px;
+      padding:7px 9px; background:rgba(0,0,0,.78); color:#f5f5f5;
+      font-size:12px; cursor:pointer;
+    }
+    .theater-body { padding:10px; }
+    .seasons-box { padding:10px; }
+    @media(max-width:600px) {
+      .theater-topbar { align-items:center; }
+      .theater-topbar > div:first-child { flex:1 1 100%; }
+      .theater-topbar > div:last-child { width:100%; justify-content:space-between; }
+      .quality-control { margin-left:auto; }
+      .brand-tag { display:none; }
+    }
   </style>
 </head>
 <body>
@@ -542,6 +580,7 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="player-stage">
+      <button type="button" class="video-fit-btn" id="videoFitBtn" onclick="toggleVideoFit()">▣ قياس: احتواء</button>
       <video id="video" playsinline controls></video>
     </div>
 
@@ -910,8 +949,6 @@ function renderEpisodesCards(eps) {
       <div class="ep-name">${escapeHtml(epTitle)}</div>
       <div class="ep-btns">
         <button type="button" class="ep-play-btn">▶ تشغيل</button>
-        <button type="button" class="ep-copy-btn">📋 نسخ</button>
-        <button type="button" class="ep-dl-btn">⬇️ تحميل</button>
       </div>
     `;
     const selectAndPlay = () => {
@@ -997,6 +1034,20 @@ function renderLinksBox(links, titleNow) {
   });
 }
 
+let videoFitMode = 0;
+function toggleVideoFit() {
+  const video = document.getElementById('video');
+  const btn = document.getElementById('videoFitBtn');
+  const modes = [
+    { fit: 'contain', label: 'احتواء' },
+    { fit: 'cover', label: 'ملء الشاشة' },
+    { fit: 'fill', label: 'تمديد' }
+  ];
+  videoFitMode = (videoFitMode + 1) % modes.length;
+  video.style.objectFit = modes[videoFitMode].fit;
+  btn.textContent = `▣ قياس: ${modes[videoFitMode].label}`;
+}
+
 function startVideo(src) {
   const video = document.getElementById('video');
   const select = document.getElementById('qualitySelect');
@@ -1006,48 +1057,86 @@ function startVideo(src) {
   video.pause();
   video.removeAttribute('src');
   video.load();
+  select.innerHTML = '<option value="auto">تلقائي</option>';
+  select.value = 'auto';
+  select.onchange = null;
   actual.textContent = '—p';
+  video.style.objectFit = 'contain';
+  videoFitMode = 0;
+  document.getElementById('videoFitBtn').textContent = '▣ قياس: احتواء';
+
   video.onloadedmetadata = () => {
     if (video.videoHeight > 0) actual.textContent = `${video.videoHeight}p`;
   };
   video.onerror = () => {
     const err = video.error;
-    document.getElementById('streamInfo').textContent = err ? `تعذر تشغيل المصدر (خطأ ${err.code})` : 'تعذر تشغيل هذا المصدر';
+    document.getElementById('streamInfo').textContent =
+      err ? `تعذر تشغيل المصدر (خطأ ${err.code})` : 'تعذر تشغيل هذا المصدر';
   };
+
   if (src.type === 'hls' && window.Hls && Hls.isSupported()) {
-    hls = new Hls({ enableWorker:true, capLevelToPlayerSize:true });
+    hls = new Hls({
+      enableWorker: true,
+      capLevelToPlayerSize: false,
+      startLevel: 0,
+      autoStartLoad: true
+    });
     const active = hls;
     active.loadSource(src.proxied);
     active.attachMedia(video);
+
     active.on(Hls.Events.MANIFEST_PARSED, () => {
       const levels = active.levels || [];
-      const currentSelect = document.getElementById('qualitySelect');
-      // Keep source choices if present; add actual adaptive numeric resolutions as a compact suffix.
-      if (levels.length > 1 && currentSelect.options.length <= 1) {
-        currentSelect.innerHTML = '<option value="-1">تلقائي</option>';
-        levels.forEach((level, i) => {
-          if (!level.height) return;
-          const opt = document.createElement('option'); opt.value = String(i); opt.textContent = `${level.height}p`;
-          currentSelect.appendChild(opt);
-        });
-        currentSelect.onchange = () => { active.currentLevel = Number(currentSelect.value); };
+      const entries = levels
+        .map((level, index) => ({ index, height: Number(level.height || 0), bitrate: Number(level.bitrate || 0) }))
+        .filter(x => x.height > 0)
+        .sort((a, b) => a.height - b.height || a.bitrate - b.bitrate);
+
+      select.innerHTML = '<option value="auto">تلقائي</option>';
+      const seen = new Set();
+      entries.forEach(item => {
+        if (seen.has(item.height)) return;
+        seen.add(item.height);
+        const opt = document.createElement('option');
+        opt.value = String(item.index);
+        opt.textContent = `${item.height}p`;
+        select.appendChild(opt);
+      });
+
+      if (entries.length) {
+        const lowest = entries[0];
+        active.currentLevel = lowest.index;
+        select.value = String(lowest.index);
+        actual.textContent = `${lowest.height}p`;
+        select.onchange = () => {
+          active.currentLevel = select.value === 'auto' ? -1 : Number(select.value);
+        };
+      } else {
+        actual.textContent = video.videoHeight ? `${video.videoHeight}p` : '—p';
       }
-      video.play().catch(() => { document.getElementById('streamInfo').textContent = 'اضغط تشغيل لبدء الفيديو'; });
+      video.play().catch(() => {
+        document.getElementById('streamInfo').textContent = 'اضغط تشغيل لبدء الفيديو';
+      });
     });
+
     active.on(Hls.Events.LEVEL_SWITCHED, (_e, info) => {
       const level = active.levels[info.level];
       if (level && level.height) actual.textContent = `${level.height}p`;
     });
     active.on(Hls.Events.ERROR, (_e, info) => {
-      if (info.fatal) document.getElementById('streamInfo').textContent = 'فشل تحميل البث؛ تحقق من الرابط أو صلاحية المصدر';
+      if (info.fatal) document.getElementById('streamInfo').textContent =
+        'فشل تحميل البث؛ تحقق من الرابط أو صلاحية المصدر';
     });
   } else if (src.type === 'hls' && video.canPlayType('application/vnd.apple.mpegurl')) {
-    // Native HLS support (Safari / iPhone).
     video.src = src.proxied;
-    video.play().catch(() => { document.getElementById('streamInfo').textContent = 'اضغط تشغيل لبدء الفيديو'; });
+    video.play().catch(() => {
+      document.getElementById('streamInfo').textContent = 'اضغط تشغيل لبدء الفيديو';
+    });
   } else {
     video.src = src.proxied;
-    video.play().catch(() => { document.getElementById('streamInfo').textContent = 'اضغط تشغيل لبدء الفيديو'; });
+    video.play().catch(() => {
+      document.getElementById('streamInfo').textContent = 'اضغط تشغيل لبدء الفيديو';
+    });
   }
 }
 
